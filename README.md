@@ -40,7 +40,13 @@ VisualStats es un overlay ligero y siempre visible para Windows que muestra info
 
 ## 📸 Capturas
 
-> *Próximamente*
+<p align="center">
+  <img src="screenshots/overlay-preview.png" alt="Vista del overlay" width="300">
+</p>
+
+<p align="center">
+  <img src="screenshots/settings-preview.png" alt="Configuración" width="400">
+</p>
 
 ## 🔧 Requisitos
 
