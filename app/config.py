@@ -1,0 +1,87 @@
+"""
+Módulo de configuración para VisualStats
+Guarda y carga preferencias del usuario
+"""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+
+class Config:
+    """Maneja la configuración persistente de la aplicación"""
+    
+    def __init__(self):
+        # Ubicación del archivo de configuración en AppData (persistente)
+        appdata = os.environ.get('APPDATA', os.path.expanduser('~'))
+        self.config_dir = Path(appdata) / "VisualStats"
+        self.config_dir.mkdir(parents=True, exist_ok=True)
+        self.config_file = self.config_dir / "config.json"
+        
+        # Valores por defecto
+        self.defaults = {
+            "position_x": 50,
+            "position_y": 50,
+            "normal_opacity": 0.9,
+            "hover_opacity": 0.1,
+            "transition_duration": 300,
+            # Elementos visibles
+            "show_gpu": True,
+            "show_cpu": True,
+            "show_fps": True,
+            "show_ram": True,
+            "show_weather": True,
+            "show_dollar": True,
+            # Ubicación clima
+            "weather_city": "Martínez",
+            "weather_lat": -34.4921,
+            "weather_lon": -58.5077,
+            # Apariencia
+            "font_size": 11,
+            "font_color": "#00FF00",
+            # Sistema
+            "start_with_windows": False,
+            "lock_position": False,
+        }
+        
+        # Cargar configuración
+        self.data = self._load()
+    
+    def _load(self) -> dict:
+        """Carga la configuración desde el archivo"""
+        if self.config_file.exists():
+            try:
+                with open(self.config_file, 'r', encoding='utf-8') as f:
+                    loaded = json.load(f)
+                    # Mezclar con defaults para asegurar que todas las claves existan
+                    return {**self.defaults, **loaded}
+            except Exception as e:
+                print(f"Error cargando configuración: {e}")
+        return self.defaults.copy()
+    
+    def save(self):
+        """Guarda la configuración en el archivo"""
+        try:
+            with open(self.config_file, 'w', encoding='utf-8') as f:
+                json.dump(self.data, f, indent=2)
+        except Exception as e:
+            print(f"Error guardando configuración: {e}")
+    
+    def get(self, key: str, default=None):
+        """Obtiene un valor de configuración"""
+        return self.data.get(key, default if default is not None else self.defaults.get(key))
+    
+    def set(self, key: str, value):
+        """Establece un valor de configuración"""
+        self.data[key] = value
+    
+    def set_position(self, x: int, y: int):
+        """Guarda la posición de la ventana"""
+        self.data["position_x"] = x
+        self.data["position_y"] = y
+        self.save()
+    
+    def get_position(self) -> tuple:
+        """Obtiene la posición guardada"""
+        return (self.data["position_x"], self.data["position_y"])

@@ -1,0 +1,767 @@
+"""
+Módulo del System Tray y menú de configuración
+"""
+
+from PyQt6.QtWidgets import (
+    QSystemTrayIcon, QMenu, QDialog, QVBoxLayout, QHBoxLayout,
+    QLabel, QLineEdit, QSlider, QCheckBox, QPushButton, QGroupBox,
+    QMessageBox, QComboBox, QSpinBox, QColorDialog
+)
+from PyQt6.QtCore import Qt, pyqtSignal, QObject, QTimer, QThread
+from PyQt6.QtGui import QIcon, QPixmap, QPainter, QColor, QAction
+
+import os
+import sys
+import winreg
+import requests
+
+from app.__version__ import __version__
+
+
+def manage_startup_registry(enable: bool):
+    """Agrega o elimina la aplicación del registro para iniciar con Windows.
+    Solo funciona desde el ejecutable compilado.
+    """
+    # Solo funciona desde ejecutable compilado
+    if not getattr(sys, 'frozen', False):
+        print("Inicio con Windows solo disponible desde el ejecutable compilado")
+        return False
+    
+    try:
+        exe_path = sys.executable
+        if " " in exe_path and not exe_path.startswith('"'):
+            exe_path = f'"{exe_path}"'
+        reg_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
+        app_name = "VisualStats"
+        
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_path, 0, winreg.KEY_SET_VALUE)
+        
+        if enable:
+            winreg.SetValueEx(key, app_name, 0, winreg.REG_SZ, exe_path)
+        else:
+            try:
+                winreg.DeleteValue(key, app_name)
+            except FileNotFoundError:
+                pass
+        
+        winreg.CloseKey(key)
+        return True
+    except Exception as e:
+        print(f"Error al modificar Registro: {e}")
+        return False
+
+
+def get_icon_path():
+    """Obtiene la ruta del ícono, considerando si está compilado o no"""
+    if getattr(sys, 'frozen', False):
+        # Ejecutable compilado
+        base_path = os.path.dirname(sys.executable)
+    else:
+        # Ejecutando desde Python
+        base_path = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    
+    return os.path.join(base_path, "assets", "icon.ico")
+
+
+def create_default_icon():
+    """Crea un ícono simple si no hay uno disponible"""
+    pixmap = QPixmap(64, 64)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    
+    # Fondo verde
+    painter.setBrush(QColor(0, 255, 0))
+    painter.setPen(QColor(0, 200, 0))
+    painter.drawRoundedRect(4, 4, 56, 56, 10, 10)
+    
+    # Letra V
+    painter.setPen(QColor(0, 0, 0))
+    font = painter.font()
+    font.setPointSize(32)
+    font.setBold(True)
+    painter.setFont(font)
+    painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, "V")
+    
+    painter.end()
+    return QIcon(pixmap)
+
+
+def fetch_city_results(query: str) -> list[dict]:
+    url = "https://geocoding-api.open-meteo.com/v1/search"
+    params = {
+        "name": query,
+        "count": 10,
+        "language": "es",
+        "format": "json",
+    }
+    response = requests.get(url, params=params, timeout=10)
+    response.raise_for_status()
+    data = response.json()
+    results = data.get("results", []) or []
+    cleaned = []
+    for item in results:
+        if "name" not in item or "latitude" not in item or "longitude" not in item:
+            continue
+        cleaned.append({
+            "name": item.get("name"),
+            "latitude": float(item.get("latitude")),
+            "longitude": float(item.get("longitude")),
+            "country": item.get("country", ""),
+            "country_code": item.get("country_code", ""),
+            "admin1": item.get("admin1", ""),
+        })
+    return cleaned
+
+
+class CitySearchWorker(QObject):
+    finished = pyqtSignal(int, list, object, object, bool)
+    error = pyqtSignal(int, str, bool)
+
+    def __init__(
+        self,
+        request_id: int,
+        query: str,
+        preferred_lat: float | None = None,
+        preferred_lon: float | None = None,
+        show_errors: bool = True,
+    ):
+        super().__init__()
+        self.request_id = request_id
+        self.query = query
+        self.preferred_lat = preferred_lat
+        self.preferred_lon = preferred_lon
+        self.show_errors = show_errors
+
+    def run(self):
+        try:
+            results = fetch_city_results(self.query)
+        except Exception as exc:
+            self.error.emit(self.request_id, str(exc), self.show_errors)
+            return
+        self.finished.emit(
+            self.request_id,
+            results,
+            self.preferred_lat,
+            self.preferred_lon,
+            self.show_errors,
+        )
+
+
+class SettingsDialog(QDialog):
+    """Diálogo de configuración"""
+    
+    settings_changed = pyqtSignal(dict)
+    
+    def __init__(self, config, parent=None):
+        super().__init__(parent)
+        self.config = config
+        self.setWindowTitle(f"VisualStats v{__version__} - Configuración")
+        self.setMinimumWidth(400)
+        self._search_request_id = 0
+        self._active_city_searches = {}
+        self._fallback_city_data = None
+        self.setup_ui()
+        self.load_settings()
+    
+    def setup_ui(self):
+        layout = QVBoxLayout()
+        
+        # === Grupo: Ubicación ===
+        location_group = QGroupBox("Ubicación (Clima)")
+        location_layout = QVBoxLayout()
+        
+        search_layout = QHBoxLayout()
+        search_layout.addWidget(QLabel("Buscar:"))
+        self.city_search_input = QLineEdit()
+        self.city_search_input.setPlaceholderText("Ej: Martínez")
+        self.city_search_input.returnPressed.connect(self.search_city)
+        self.city_search_btn = QPushButton("Buscar")
+        self.city_search_btn.clicked.connect(self.search_city)
+        search_layout.addWidget(self.city_search_input)
+        search_layout.addWidget(self.city_search_btn)
+        location_layout.addLayout(search_layout)
+
+        city_layout = QHBoxLayout()
+        city_layout.addWidget(QLabel("Ciudad:"))
+        self.city_select = QComboBox()
+        self.city_select.setEnabled(False)
+        self.city_select.currentIndexChanged.connect(self.on_city_selected)
+        city_layout.addWidget(self.city_select)
+        location_layout.addLayout(city_layout)
+        
+        coords_layout = QHBoxLayout()
+        coords_layout.addWidget(QLabel("Latitud:"))
+        self.lat_input = QLineEdit()
+        self.lat_input.setPlaceholderText("-34.4921")
+        self.lat_input.setReadOnly(True)
+        coords_layout.addWidget(self.lat_input)
+        coords_layout.addWidget(QLabel("Longitud:"))
+        self.lon_input = QLineEdit()
+        self.lon_input.setPlaceholderText("-58.5077")
+        self.lon_input.setReadOnly(True)
+        coords_layout.addWidget(self.lon_input)
+        location_layout.addLayout(coords_layout)
+        
+        location_group.setLayout(location_layout)
+        layout.addWidget(location_group)
+
+        afterburner_note = QLabel(
+            "Temperaturas y uso GPU requieren MSI Afterburner. "
+            "FPS requiere RTSS. CPU/RAM usan datos del sistema. "
+            "Si la fuente no esta disponible, se mostrara --."
+        )
+        afterburner_note.setWordWrap(True)
+        layout.addWidget(afterburner_note)
+        
+        # === Grupo: Elementos visibles ===
+        elements_group = QGroupBox("Elementos a mostrar")
+        elements_layout = QVBoxLayout()
+        
+        self.show_gpu = QCheckBox("GPU (temperatura y uso)")
+        self.show_cpu = QCheckBox("CPU (temperatura y uso)")
+        self.show_fps = QCheckBox("FPS")
+        self.show_ram = QCheckBox("RAM")
+        self.show_weather = QCheckBox("Clima")
+        self.show_dollar = QCheckBox("Dólar Blue")
+        
+        elements_layout.addWidget(self.show_gpu)
+        elements_layout.addWidget(self.show_cpu)
+        elements_layout.addWidget(self.show_fps)
+        elements_layout.addWidget(self.show_ram)
+        elements_layout.addWidget(self.show_weather)
+        elements_layout.addWidget(self.show_dollar)
+        
+        elements_group.setLayout(elements_layout)
+        layout.addWidget(elements_group)
+        
+        # === Grupo: Apariencia ===
+        appearance_group = QGroupBox("Apariencia")
+        appearance_layout = QVBoxLayout()
+        
+        opacity_layout = QHBoxLayout()
+        opacity_layout.addWidget(QLabel("Opacidad normal:"))
+        self.opacity_slider = QSlider(Qt.Orientation.Horizontal)
+        self.opacity_slider.setMinimum(10)
+        self.opacity_slider.setMaximum(100)
+        self.opacity_slider.setValue(90)
+        self.opacity_label = QLabel("90%")
+        self.opacity_slider.valueChanged.connect(
+            lambda v: self.opacity_label.setText(f"{v}%")
+        )
+        opacity_layout.addWidget(self.opacity_slider)
+        opacity_layout.addWidget(self.opacity_label)
+        appearance_layout.addLayout(opacity_layout)
+        
+        hover_layout = QHBoxLayout()
+        hover_layout.addWidget(QLabel("Opacidad hover:"))
+        self.hover_slider = QSlider(Qt.Orientation.Horizontal)
+        self.hover_slider.setMinimum(0)
+        self.hover_slider.setMaximum(50)
+        self.hover_slider.setValue(10)
+        self.hover_label = QLabel("10%")
+        self.hover_slider.valueChanged.connect(
+            lambda v: self.hover_label.setText(f"{v}%")
+        )
+        hover_layout.addWidget(self.hover_slider)
+        hover_layout.addWidget(self.hover_label)
+        appearance_layout.addLayout(hover_layout)
+        
+        # Tamaño de fuente
+        font_size_layout = QHBoxLayout()
+        font_size_layout.addWidget(QLabel("Tamaño de fuente:"))
+        self.font_size_spin = QSpinBox()
+        self.font_size_spin.setMinimum(8)
+        self.font_size_spin.setMaximum(24)
+        self.font_size_spin.setValue(11)
+        self.font_size_spin.setSuffix(" pt")
+        font_size_layout.addWidget(self.font_size_spin)
+        font_size_layout.addStretch()
+        appearance_layout.addLayout(font_size_layout)
+        
+        # Color de texto
+        color_layout = QHBoxLayout()
+        color_layout.addWidget(QLabel("Color del texto:"))
+        self.color_btn = QPushButton()
+        self.color_btn.setFixedSize(60, 25)
+        self.current_color = "#00FF00"  # Verde por defecto
+        self.color_btn.setStyleSheet(f"background-color: {self.current_color}; border: 1px solid #ccc;")
+        self.color_btn.clicked.connect(self.choose_color)
+        color_layout.addWidget(self.color_btn)
+        
+        # Colores predefinidos
+        self.color_presets = QComboBox()
+        self.color_presets.addItems(["Personalizado", "Verde", "Blanco", "Amarillo", "Cyan", "Rojo"])
+        self.color_presets.currentTextChanged.connect(self.apply_color_preset)
+        color_layout.addWidget(self.color_presets)
+        color_layout.addStretch()
+        appearance_layout.addLayout(color_layout)
+        
+        appearance_group.setLayout(appearance_layout)
+        layout.addWidget(appearance_group)
+        
+        # === Grupo: Sistema ===
+        system_group = QGroupBox("Sistema")
+        system_layout = QVBoxLayout()
+        
+        self.start_with_windows = QCheckBox("Iniciar con Windows")
+        self.lock_position = QCheckBox("Bloquear posición")
+        
+        system_layout.addWidget(self.start_with_windows)
+        system_layout.addWidget(self.lock_position)
+        
+        system_group.setLayout(system_layout)
+        layout.addWidget(system_group)
+        
+        # === Botones ===
+        buttons_layout = QHBoxLayout()
+        
+        save_btn = QPushButton("Guardar")
+        save_btn.clicked.connect(self.save_settings)
+        cancel_btn = QPushButton("Cancelar")
+        cancel_btn.clicked.connect(self.reject)
+        
+        buttons_layout.addStretch()
+        buttons_layout.addWidget(save_btn)
+        buttons_layout.addWidget(cancel_btn)
+        
+        layout.addLayout(buttons_layout)
+        self.setLayout(layout)
+
+    def _format_city_result(self, result: dict) -> str:
+        name = result.get("name", "")
+        admin1 = result.get("admin1", "")
+        country_code = result.get("country_code", "")
+        country = result.get("country", "")
+        parts = [name]
+        if admin1:
+            parts.append(admin1)
+        if country_code:
+            parts.append(country_code)
+        elif country:
+            parts.append(country)
+        return ", ".join(parts)
+
+    def _set_search_busy(self, busy: bool):
+        self.city_search_btn.setEnabled(not busy)
+        self.city_search_input.setEnabled(not busy)
+        self.city_search_btn.setText("Buscando..." if busy else "Buscar")
+
+    def _cleanup_city_search(self, request_id: int):
+        self._active_city_searches.pop(request_id, None)
+
+    def _start_city_search(
+        self,
+        query: str,
+        preferred_lat: float | None = None,
+        preferred_lon: float | None = None,
+        show_errors: bool = True,
+    ):
+        self._search_request_id += 1
+        request_id = self._search_request_id
+        self._set_search_busy(True)
+
+        worker = CitySearchWorker(
+            request_id=request_id,
+            query=query,
+            preferred_lat=preferred_lat,
+            preferred_lon=preferred_lon,
+            show_errors=show_errors,
+        )
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.finished.connect(self._on_city_search_finished)
+        worker.error.connect(self._on_city_search_error)
+        worker.finished.connect(thread.quit)
+        worker.error.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        worker.error.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        self._active_city_searches[request_id] = (thread, worker)
+        thread.start()
+
+    def _on_city_search_finished(
+        self,
+        request_id: int,
+        results: list[dict],
+        preferred_lat: float | None,
+        preferred_lon: float | None,
+        show_errors: bool,
+    ):
+        if request_id != self._search_request_id:
+            self._cleanup_city_search(request_id)
+            return
+        self._set_search_busy(False)
+        self._apply_city_results(results, preferred_lat, preferred_lon, show_errors)
+        self._cleanup_city_search(request_id)
+
+    def _on_city_search_error(self, request_id: int, message: str, show_errors: bool):
+        if request_id != self._search_request_id:
+            self._cleanup_city_search(request_id)
+            return
+        self._set_search_busy(False)
+        self._apply_city_results([], show_errors=show_errors, error_message=message)
+        self._cleanup_city_search(request_id)
+
+    def _apply_city_results(
+        self,
+        results: list[dict],
+        preferred_lat: float | None = None,
+        preferred_lon: float | None = None,
+        show_errors: bool = True,
+        error_message: str | None = None,
+    ) -> bool:
+        if error_message or not results:
+            self.city_select.blockSignals(True)
+            self.city_select.clear()
+            self.city_select.blockSignals(False)
+            self.city_select.setEnabled(False)
+            if show_errors:
+                if error_message:
+                    QMessageBox.warning(self, "Error", f"No se pudo buscar la ciudad: {error_message}")
+                else:
+                    QMessageBox.information(
+                        self,
+                        "Sin resultados",
+                        "No se encontraron ciudades con ese nombre.",
+                    )
+            return False
+
+        self.city_select.blockSignals(True)
+        self.city_select.clear()
+        for result in results:
+            self.city_select.addItem(self._format_city_result(result), result)
+        self.city_select.setEnabled(True)
+
+        index = 0
+        if preferred_lat is not None and preferred_lon is not None:
+            for i, result in enumerate(results):
+                if (
+                    abs(result["latitude"] - preferred_lat) < 0.01
+                    and abs(result["longitude"] - preferred_lon) < 0.01
+                ):
+                    index = i
+                    break
+        self.city_select.setCurrentIndex(index)
+        self.city_select.blockSignals(False)
+        self._apply_city_selection_data()
+        return True
+
+    def _apply_city_selection_data(self):
+        data = self.city_select.currentData(Qt.ItemDataRole.UserRole)
+        if not data:
+            return
+        self.lat_input.setText(f"{data['latitude']:.4f}")
+        self.lon_input.setText(f"{data['longitude']:.4f}")
+        self._fallback_city_data = {
+            "name": data.get("name", ""),
+            "latitude": data.get("latitude"),
+            "longitude": data.get("longitude"),
+        }
+
+    def search_city(self):
+        query = self.city_search_input.text().strip()
+        if not query:
+            QMessageBox.information(self, "Ciudad", "Escribe un nombre de ciudad para buscar.")
+            return
+        self._start_city_search(query)
+
+    def on_city_selected(self, _index: int):
+        self._apply_city_selection_data()
+    
+    def load_settings(self):
+        """Carga la configuración actual"""
+        # Ubicación
+        saved_city = self.config.get("weather_city", "Martínez")
+        saved_lat = self.config.get("weather_lat", -34.4921)
+        saved_lon = self.config.get("weather_lon", -58.5077)
+        self.city_search_input.setText(saved_city)
+        self.lat_input.setText(str(saved_lat))
+        self.lon_input.setText(str(saved_lon))
+        self._fallback_city_data = {
+            "name": saved_city,
+            "latitude": saved_lat,
+            "longitude": saved_lon,
+        }
+        if saved_city:
+            self._start_city_search(saved_city, saved_lat, saved_lon, show_errors=False)
+        else:
+            self.city_select.setEnabled(False)
+        
+        # Elementos visibles
+        self.show_gpu.setChecked(self.config.get("show_gpu", True))
+        self.show_cpu.setChecked(self.config.get("show_cpu", True))
+        self.show_fps.setChecked(self.config.get("show_fps", True))
+        self.show_ram.setChecked(self.config.get("show_ram", True))
+        self.show_weather.setChecked(self.config.get("show_weather", True))
+        self.show_dollar.setChecked(self.config.get("show_dollar", True))
+        
+        # Apariencia
+        opacity = int(self.config.get("normal_opacity", 0.9) * 100)
+        self.opacity_slider.setValue(opacity)
+        self.opacity_label.setText(f"{opacity}%")
+        
+        hover = int(self.config.get("hover_opacity", 0.1) * 100)
+        self.hover_slider.setValue(hover)
+        self.hover_label.setText(f"{hover}%")
+        
+        # Sistema
+        # Verificar el estado actual en el Registro
+        try:
+            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_READ)
+            try:
+                winreg.QueryValueEx(key, "VisualStats")
+                self.start_with_windows.setChecked(True)
+            except FileNotFoundError:
+                self.start_with_windows.setChecked(False)
+            winreg.CloseKey(key)
+        except:
+            self.start_with_windows.setChecked(self.config.get("start_with_windows", False))
+        
+        self.lock_position.setChecked(self.config.get("lock_position", False))
+        
+        # Fuente
+        self.font_size_spin.setValue(self.config.get("font_size", 11))
+        self.current_color = self.config.get("font_color", "#00FF00")
+        self.color_btn.setStyleSheet(f"background-color: {self.current_color}; border: 1px solid #ccc;")
+        
+        # Detectar si es un preset
+        color_presets_map = {
+            "#00FF00": "Verde",
+            "#FFFFFF": "Blanco",
+            "#FFFF00": "Amarillo",
+            "#00FFFF": "Cyan",
+            "#FF0000": "Rojo"
+        }
+        preset = color_presets_map.get(self.current_color.upper(), "Personalizado")
+        self.color_presets.blockSignals(True)
+        self.color_presets.setCurrentText(preset)
+        self.color_presets.blockSignals(False)
+    
+    def choose_color(self):
+        """Abre el diálogo de selección de color"""
+        color = QColorDialog.getColor(QColor(self.current_color), self, "Seleccionar color del texto")
+        if color.isValid():
+            self.current_color = color.name()
+            self.color_btn.setStyleSheet(f"background-color: {self.current_color}; border: 1px solid #ccc;")
+            self.color_presets.blockSignals(True)
+            self.color_presets.setCurrentText("Personalizado")
+            self.color_presets.blockSignals(False)
+    
+    def apply_color_preset(self, preset_name):
+        """Aplica un color predefinido"""
+        presets = {
+            "Verde": "#00FF00",
+            "Blanco": "#FFFFFF",
+            "Amarillo": "#FFFF00",
+            "Cyan": "#00FFFF",
+            "Rojo": "#FF0000"
+        }
+        if preset_name in presets:
+            self.current_color = presets[preset_name]
+            self.color_btn.setStyleSheet(f"background-color: {self.current_color}; border: 1px solid #ccc;")
+
+    def _get_city_data_for_save(self) -> dict | None:
+        city_data = self.city_select.currentData(Qt.ItemDataRole.UserRole)
+        if city_data:
+            return city_data
+        if self._fallback_city_data:
+            return self._fallback_city_data
+        try:
+            lat = float(self.lat_input.text())
+            lon = float(self.lon_input.text())
+        except ValueError:
+            return None
+        name = self.city_search_input.text().strip() or self.config.get("weather_city", "")
+        if not name:
+            name = "Ciudad"
+        return {
+            "name": name,
+            "latitude": lat,
+            "longitude": lon,
+        }
+    
+    def save_settings(self):
+        """Guarda la configuración"""
+        city_data = self._get_city_data_for_save()
+        if not city_data:
+            QMessageBox.warning(self, "Error", "Selecciona una ciudad valida desde la busqueda.")
+            return
+        lat = city_data["latitude"]
+        lon = city_data["longitude"]
+        city_name = city_data["name"]
+        
+        # Manejar "Iniciar con Windows" (solo desde ejecutable compilado)
+        start_with_windows = self.start_with_windows.isChecked()
+        if getattr(sys, 'frozen', False):
+            if not manage_startup_registry(start_with_windows):
+                QMessageBox.warning(self, "Advertencia", "No se pudo modificar la configuración de inicio con Windows")
+        
+        settings = {
+            # Ubicación
+            "weather_city": city_name,
+            "weather_lat": lat,
+            "weather_lon": lon,
+            
+            # Elementos visibles
+            "show_gpu": self.show_gpu.isChecked(),
+            "show_cpu": self.show_cpu.isChecked(),
+            "show_fps": self.show_fps.isChecked(),
+            "show_ram": self.show_ram.isChecked(),
+            "show_weather": self.show_weather.isChecked(),
+            "show_dollar": self.show_dollar.isChecked(),
+            
+            # Apariencia
+            "normal_opacity": self.opacity_slider.value() / 100,
+            "hover_opacity": self.hover_slider.value() / 100,
+            "font_size": self.font_size_spin.value(),
+            "font_color": self.current_color,
+            
+            # Sistema
+            "start_with_windows": start_with_windows,
+            "lock_position": self.lock_position.isChecked(),
+        }
+        
+        self.settings_changed.emit(settings)
+        self.accept()
+
+
+class TrayIcon(QSystemTrayIcon):
+    """Ícono en el system tray con menú"""
+    
+    def __init__(self, overlay, config, parent=None):
+        super().__init__(parent)
+        self.overlay = overlay
+        self.config = config
+        
+        # Crear ícono (intentar cargar desde archivo, fallback a generado)
+        icon_path = get_icon_path()
+        if os.path.exists(icon_path):
+            self.setIcon(QIcon(icon_path))
+        else:
+            self.setIcon(create_default_icon())
+        self.setToolTip("VisualStats")
+        
+        # Crear menú
+        self.menu = QMenu()
+        self.setup_menu()
+        self.setContextMenu(self.menu)
+        
+        # Click en el ícono
+        self.activated.connect(self.on_activated)
+        
+        # Mostrar
+        self.show()
+
+        # Monitorear estado de Afterburner para alertas
+        self._last_afterburner_status = None
+        self.status_timer = QTimer(self)
+        self.status_timer.timeout.connect(self.check_afterburner_status)
+        self.status_timer.start(2000)
+        self.check_afterburner_status()
+    
+    def setup_menu(self):
+        """Configura el menú del tray"""
+        # Mostrar/Ocultar overlay
+        self.toggle_action = QAction("Ocultar Overlay", self.menu)
+        self.toggle_action.triggered.connect(self.toggle_overlay)
+        self.menu.addAction(self.toggle_action)
+        
+        self.menu.addSeparator()
+        
+        # Configuración
+        config_action = QAction("⚙️ Configuración...", self.menu)
+        config_action.triggered.connect(self.show_settings)
+        self.menu.addAction(config_action)
+        
+        self.menu.addSeparator()
+        
+        # Acerca de
+        about_action = QAction("ℹ️ Acerca de", self.menu)
+        about_action.triggered.connect(self.show_about)
+        self.menu.addAction(about_action)
+        
+        self.menu.addSeparator()
+        
+        # Cerrar
+        quit_action = QAction("❌ Cerrar", self.menu)
+        quit_action.triggered.connect(self.quit_app)
+        self.menu.addAction(quit_action)
+
+    def check_afterburner_status(self):
+        status = getattr(self.overlay.stats, "status", None)
+        if status is None:
+            return
+        if status == self._last_afterburner_status:
+            return
+        self._last_afterburner_status = status
+        if status == "disconnected":
+            self.showMessage(
+                "VisualStats",
+                "MSI Afterburner no esta en ejecucion. Temperaturas y GPU se mostraran como --.",
+                QSystemTrayIcon.MessageIcon.Warning,
+                5000,
+            )
+        elif status == "incomplete":
+            self.showMessage(
+                "VisualStats",
+                "MSI Afterburner no entrega todos los sensores. Algunas lecturas se mostraran como --.",
+                QSystemTrayIcon.MessageIcon.Warning,
+                5000,
+            )
+    
+    def on_activated(self, reason):
+        """Maneja clics en el ícono"""
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            # Click izquierdo - mostrar menú
+            self.menu.popup(self.geometry().center())
+    
+    def toggle_overlay(self):
+        """Muestra/oculta el overlay"""
+        if self.overlay.isVisible():
+            self.overlay.hide()
+            self.toggle_action.setText("Mostrar Overlay")
+        else:
+            self.overlay.show()
+            self.toggle_action.setText("Ocultar Overlay")
+    
+    def show_settings(self):
+        """Muestra el diálogo de configuración"""
+        dialog = SettingsDialog(self.config)
+        dialog.settings_changed.connect(self.apply_settings)
+        dialog.exec()
+    
+    def apply_settings(self, settings: dict):
+        """Aplica la configuración"""
+        # Guardar en config
+        for key, value in settings.items():
+            self.config.set(key, value)
+        self.config.save()
+        
+        # Aplicar cambios al overlay
+        self.overlay.apply_settings(settings)
+    
+    def show_about(self):
+        """Muestra información de la aplicación"""
+        QMessageBox.about(
+            None,
+            "Acerca de VisualStats",
+            f"<h2>VisualStats v{__version__}</h2>"
+            "<p>Overlay de estadísticas del sistema</p>"
+            "<p><b>Características:</b></p>"
+            "<ul>"
+            "<li>CPU y GPU (temperatura y uso)</li>"
+            "<li>RAM y FPS</li>"
+            "<li>Clima en tiempo real</li>"
+            "<li>Cotización Dólar Blue</li>"
+            "</ul>"
+            "<p>Desarrollado con Python + PyQt6</p>"
+            "<p><small>Destildar 'Bloquear posición' para mover el overlay</small></p>"
+        )
+    
+    def quit_app(self):
+        """Cierra la aplicación"""
+        from PyQt6.QtWidgets import QApplication
+        QApplication.quit()
