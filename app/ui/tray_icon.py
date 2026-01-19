@@ -5,17 +5,62 @@ Módulo del System Tray y menú de configuración
 from PyQt6.QtWidgets import (
     QSystemTrayIcon, QMenu, QDialog, QVBoxLayout, QHBoxLayout,
     QLabel, QLineEdit, QSlider, QCheckBox, QPushButton, QGroupBox,
-    QMessageBox, QComboBox, QSpinBox, QColorDialog
+    QMessageBox, QComboBox, QSpinBox, QColorDialog, QWidget
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QObject, QTimer, QThread
 from PyQt6.QtGui import QIcon, QPixmap, QPainter, QColor, QAction
 
 import os
 import sys
+import time
 import winreg
 import requests
+import ctypes
+from ctypes import wintypes
 
 from app.__version__ import __version__
+
+
+# Constantes de Windows para eventos de energía
+WM_POWERBROADCAST = 0x0218
+PBT_APMSUSPEND = 0x0004
+PBT_APMRESUMEAUTOMATIC = 0x0012
+PBT_APMRESUMESUSPEND = 0x0007
+
+
+class PowerEventMonitor(QWidget):
+    """
+    Ventana oculta que recibe eventos de energía de Windows.
+    Detecta suspensión y reanudación del sistema.
+    """
+    suspend_detected = pyqtSignal()
+    resume_detected = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        # Ventana invisible
+        self.setWindowFlags(Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setFixedSize(1, 1)
+        self.move(-100, -100)
+        # No llamamos show/hide aquí - la ventana se registra igual
+
+    def nativeEvent(self, eventType, message):
+        """Intercepta eventos nativos de Windows"""
+        try:
+            if eventType == b"windows_generic_MSG":
+                # En PyQt6, message es un sip.voidptr
+                msg = ctypes.wintypes.MSG.from_address(int(message))
+                if msg.message == WM_POWERBROADCAST:
+                    if msg.wParam == PBT_APMSUSPEND:
+                        print("[PowerMonitor] Sistema entrando en suspensión")
+                        self.suspend_detected.emit()
+                    elif msg.wParam in (PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND):
+                        print("[PowerMonitor] Sistema reanudado")
+                        self.resume_detected.emit()
+        except Exception as e:
+            print(f"[PowerMonitor] Error procesando evento: {e}")
+        return super().nativeEvent(eventType, message)
 
 
 def manage_startup_registry(enable: bool):
@@ -655,6 +700,14 @@ class TrayIcon(QSystemTrayIcon):
         # Mostrar
         self.show()
 
+        # Monitor de eventos de energía (suspensión/reanudación)
+        self._power_monitor = PowerEventMonitor()
+        self._power_monitor.suspend_detected.connect(self._on_suspend)
+        self._power_monitor.resume_detected.connect(self._on_resume)
+        self._is_suspended = False
+        self._resume_grace_until = 0.0  # Timestamp hasta cuando ignorar desconexiones
+        self._grace_period_seconds = 10.0  # Segundos de gracia después de despertar
+
         # Monitorear estado de Afterburner para alertas
         self._last_afterburner_status = None
         self.status_timer = QTimer(self)
@@ -690,10 +743,32 @@ class TrayIcon(QSystemTrayIcon):
         quit_action.triggered.connect(self.quit_app)
         self.menu.addAction(quit_action)
 
+    def _on_suspend(self):
+        """Llamado cuando Windows entra en suspensión"""
+        self._is_suspended = True
+        # Limpiar el último estado para evitar notificaciones duplicadas al despertar
+        self._last_afterburner_status = None
+
+    def _on_resume(self):
+        """Llamado cuando Windows se reanuda de la suspensión"""
+        self._is_suspended = False
+        # Establecer período de gracia para que Afterburner tenga tiempo de reconectarse
+        self._resume_grace_until = time.time() + self._grace_period_seconds
+        print(f"[TrayIcon] Período de gracia de {self._grace_period_seconds}s para reconexión")
+
+    def _in_grace_period(self) -> bool:
+        """Retorna True si estamos en el período de gracia post-reanudación"""
+        return time.time() < self._resume_grace_until
+
     def check_afterburner_status(self):
         status = getattr(self.overlay.stats, "status", None)
         if status is None:
             return
+        
+        # Ignorar cambios de estado durante suspensión o período de gracia
+        if self._is_suspended or self._in_grace_period():
+            return
+        
         if status == self._last_afterburner_status:
             return
         self._last_afterburner_status = status
