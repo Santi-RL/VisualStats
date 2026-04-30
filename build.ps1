@@ -1,44 +1,75 @@
-# Script para compilar VisualStats automáticamente
+# Script para compilar VisualStats de forma no interactiva.
+
+$ErrorActionPreference = "Stop"
+
+$pythonExe = ".\.venv\Scripts\python.exe"
+$specFile = "VisualStats.spec"
+$versionFilePath = "app\__version__.py"
+$distDir = "dist"
+$releasesDir = "releases"
 
 Write-Host "==========================================" -ForegroundColor Green
 Write-Host "Compilando VisualStats..." -ForegroundColor Green
 Write-Host "==========================================" -ForegroundColor Green
 
-# Activar el entorno virtual
-& .\.venv\Scripts\Activate.ps1
+if (!(Test-Path $pythonExe)) {
+    throw "No se encontró $pythonExe"
+}
 
-# Leer versión desde app/__version__.py
-$versionFile = Get-Content "app/__version__.py" -Raw
+if (!(Test-Path $specFile)) {
+    throw "No se encontró $specFile"
+}
+
+$versionFile = Get-Content $versionFilePath -Raw
 if ($versionFile -match '__version__\s*=\s*"([^"]+)"') {
     $version = $matches[1]
 } else {
-    Write-Host "Error: No se pudo leer la versión desde app/__version__.py" -ForegroundColor Red
-    Read-Host "Presiona Enter para cerrar"
-    exit 1
+    throw "No se pudo leer la versión desde $versionFilePath"
 }
+
+$sourceExe = Join-Path $distDir "VisualStats.exe"
+$versionedExeName = "VisualStats-$version.exe"
+$versionedExePath = Join-Path $distDir $versionedExeName
+$releaseExePath = Join-Path $releasesDir $versionedExeName
 
 Write-Host "Versión detectada: $version" -ForegroundColor Cyan
 
-# Compilar
-pyinstaller VisualStats.spec
+& $pythonExe -m PyInstaller $specFile --noconfirm
 
-# Renombrar ejecutable con versión
-$oldPath = "dist\VisualStats.exe"
-$newPath = "dist\VisualStats-$version.exe"
-
-if (Test-Path $oldPath) {
-    if (Test-Path $newPath) {
-        Remove-Item $newPath -Force
-    }
-    Rename-Item -Path $oldPath -NewName "VisualStats-$version.exe"
-    Write-Host ""
-    Write-Host "==========================================" -ForegroundColor Green
-    Write-Host "¡Compilación completada!" -ForegroundColor Green
-    Write-Host "El ejecutable está en: $newPath" -ForegroundColor Green
-    Write-Host "==========================================" -ForegroundColor Green
-} else {
-    Write-Host "Error: No se encontró el ejecutable compilado" -ForegroundColor Red
+if (!(Test-Path $sourceExe)) {
+    throw "No se encontró el ejecutable compilado en $sourceExe"
 }
 
-# Esperar a que el usuario presione una tecla antes de cerrar
-Read-Host "Presiona Enter para cerrar"
+if (Test-Path $versionedExePath) {
+    Remove-Item $versionedExePath -Force
+}
+
+Rename-Item -Path $sourceExe -NewName $versionedExeName
+
+if (!(Test-Path $releasesDir)) {
+    New-Item -ItemType Directory -Path $releasesDir | Out-Null
+}
+
+$releaseCopyOk = $true
+try {
+    Copy-Item -Path $versionedExePath -Destination $releaseExePath -Force
+} catch {
+    $releaseCopyOk = $false
+    Write-Warning "No se pudo actualizar $releaseExePath porque el archivo está en uso. La build en dist quedó lista."
+}
+
+$releaseFiles = Get-ChildItem $releasesDir -Filter "VisualStats-*.exe" | Sort-Object LastWriteTime -Descending
+if ($releaseFiles.Count -gt 3) {
+    $releaseFiles | Select-Object -Skip 3 | Remove-Item -Force
+}
+
+Write-Host ""
+Write-Host "==========================================" -ForegroundColor Green
+Write-Host "¡Compilación completada!" -ForegroundColor Green
+Write-Host "Dist: $versionedExePath" -ForegroundColor Green
+if ($releaseCopyOk) {
+    Write-Host "Release: $releaseExePath" -ForegroundColor Green
+} else {
+    Write-Host "Release: pendiente (archivo en uso)" -ForegroundColor Yellow
+}
+Write-Host "==========================================" -ForegroundColor Green

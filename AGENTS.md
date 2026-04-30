@@ -49,7 +49,7 @@ VisualStats is a Windows PyQt6 desktop overlay that replaces Desktop Overlay Hos
 - PROJECT_LOG.md entries must be grouped under version headers (e.g., ## v1.0.0)
 
 ## Build/run
-- Run: python main.py
+- Run (dev, siempre desde venv): .\.venv\Scripts\python.exe main.py
 - Run as admin: run_admin.bat
 - Build: build.ps1 or build.bat (uses VisualStats.spec)
 

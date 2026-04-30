@@ -5,7 +5,8 @@ Módulo del System Tray y menú de configuración
 from PyQt6.QtWidgets import (
     QSystemTrayIcon, QMenu, QDialog, QVBoxLayout, QHBoxLayout,
     QLabel, QLineEdit, QSlider, QCheckBox, QPushButton, QGroupBox,
-    QMessageBox, QComboBox, QSpinBox, QColorDialog, QWidget
+    QMessageBox, QComboBox, QSpinBox, QColorDialog, QWidget,
+    QDoubleSpinBox, QFileDialog, QScrollArea, QFrame, QToolButton
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QObject, QTimer, QThread
 from PyQt6.QtGui import QIcon, QPixmap, QPainter, QColor, QAction
@@ -19,6 +20,15 @@ import ctypes
 from ctypes import wintypes
 
 from app.__version__ import __version__
+from app.ui.alerts import (
+    ALERT_LEVEL_LABELS,
+    ALERT_LEVEL_NAMES,
+    ALERT_METRICS,
+    COMPARISON_LABELS,
+    SOUND_MODE_LABELS,
+    normalize_alerts_config,
+    validate_alerts_config,
+)
 
 
 # Constantes de Windows para eventos de energía
@@ -99,8 +109,8 @@ def manage_startup_registry(enable: bool):
 def get_icon_path():
     """Obtiene la ruta del ícono, considerando si está compilado o no"""
     if getattr(sys, 'frozen', False):
-        # Ejecutable compilado
-        base_path = os.path.dirname(sys.executable)
+        # Ejecutable compilado (onefile: usar _MEIPASS)
+        base_path = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
     else:
         # Ejecutando desde Python
         base_path = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -196,27 +206,35 @@ class CitySearchWorker(QObject):
 
 class SettingsDialog(QDialog):
     """Diálogo de configuración"""
-    
+
     settings_changed = pyqtSignal(dict)
-    
+
     def __init__(self, config, parent=None):
         super().__init__(parent)
         self.config = config
         self.setWindowTitle(f"VisualStats v{__version__} - Configuración")
-        self.setMinimumWidth(400)
+        self.setMinimumWidth(560)
+        self.resize(640, 820)
         self._search_request_id = 0
         self._active_city_searches = {}
         self._fallback_city_data = None
+        self._alert_editors = {}
         self.setup_ui()
         self.load_settings()
-    
+
     def setup_ui(self):
+        root_layout = QVBoxLayout()
+        scroll_area = QScrollArea()
+        scroll_area.setWidgetResizable(True)
+        scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+
+        content_widget = QWidget()
         layout = QVBoxLayout()
-        
+
         # === Grupo: Ubicación ===
         location_group = QGroupBox("Ubicación (Clima)")
         location_layout = QVBoxLayout()
-        
+
         search_layout = QHBoxLayout()
         search_layout.addWidget(QLabel("Buscar:"))
         self.city_search_input = QLineEdit()
@@ -248,43 +266,42 @@ class SettingsDialog(QDialog):
         self.lon_input.setReadOnly(True)
         coords_layout.addWidget(self.lon_input)
         location_layout.addLayout(coords_layout)
-        
+
         location_group.setLayout(location_layout)
         layout.addWidget(location_group)
 
-        afterburner_note = QLabel(
-            "Temperaturas y uso GPU requieren MSI Afterburner. "
-            "FPS requiere RTSS. CPU/RAM usan datos del sistema. "
-            "Si la fuente no esta disponible, se mostrara --."
-        )
-        afterburner_note.setWordWrap(True)
-        layout.addWidget(afterburner_note)
-        
         # === Grupo: Elementos visibles ===
         elements_group = QGroupBox("Elementos a mostrar")
         elements_layout = QVBoxLayout()
-        
+
         self.show_gpu = QCheckBox("GPU (temperatura y uso)")
         self.show_cpu = QCheckBox("CPU (temperatura y uso)")
         self.show_fps = QCheckBox("FPS")
         self.show_ram = QCheckBox("RAM")
         self.show_weather = QCheckBox("Clima")
         self.show_dollar = QCheckBox("Dólar Blue")
-        
+
+        self.show_gpu.setToolTip("GPU: temperatura y uso via MSI Afterburner (MAHM).")
+        self.show_cpu.setToolTip("CPU: uso via sistema (psutil), temperatura via MSI Afterburner.")
+        self.show_fps.setToolTip("FPS: via RTSS (preferido) o MSI Afterburner si falta RTSS.")
+        self.show_ram.setToolTip("RAM: uso de memoria via sistema (psutil).")
+        self.show_weather.setToolTip("Clima: datos de Open-Meteo.")
+        self.show_dollar.setToolTip("Dólar Blue: cotización desde DolarApi.")
+
         elements_layout.addWidget(self.show_gpu)
         elements_layout.addWidget(self.show_cpu)
         elements_layout.addWidget(self.show_fps)
         elements_layout.addWidget(self.show_ram)
         elements_layout.addWidget(self.show_weather)
         elements_layout.addWidget(self.show_dollar)
-        
+
         elements_group.setLayout(elements_layout)
         layout.addWidget(elements_group)
-        
+
         # === Grupo: Apariencia ===
         appearance_group = QGroupBox("Apariencia")
         appearance_layout = QVBoxLayout()
-        
+
         opacity_layout = QHBoxLayout()
         opacity_layout.addWidget(QLabel("Opacidad normal:"))
         self.opacity_slider = QSlider(Qt.Orientation.Horizontal)
@@ -298,7 +315,7 @@ class SettingsDialog(QDialog):
         opacity_layout.addWidget(self.opacity_slider)
         opacity_layout.addWidget(self.opacity_label)
         appearance_layout.addLayout(opacity_layout)
-        
+
         hover_layout = QHBoxLayout()
         hover_layout.addWidget(QLabel("Opacidad hover:"))
         self.hover_slider = QSlider(Qt.Orientation.Horizontal)
@@ -312,8 +329,7 @@ class SettingsDialog(QDialog):
         hover_layout.addWidget(self.hover_slider)
         hover_layout.addWidget(self.hover_label)
         appearance_layout.addLayout(hover_layout)
-        
-        # Tamaño de fuente
+
         font_size_layout = QHBoxLayout()
         font_size_layout.addWidget(QLabel("Tamaño de fuente:"))
         self.font_size_spin = QSpinBox()
@@ -324,55 +340,264 @@ class SettingsDialog(QDialog):
         font_size_layout.addWidget(self.font_size_spin)
         font_size_layout.addStretch()
         appearance_layout.addLayout(font_size_layout)
-        
-        # Color de texto
+
         color_layout = QHBoxLayout()
         color_layout.addWidget(QLabel("Color del texto:"))
         self.color_btn = QPushButton()
         self.color_btn.setFixedSize(60, 25)
-        self.current_color = "#00FF00"  # Verde por defecto
+        self.current_color = "#00FF00"
         self.color_btn.setStyleSheet(f"background-color: {self.current_color}; border: 1px solid #ccc;")
         self.color_btn.clicked.connect(self.choose_color)
         color_layout.addWidget(self.color_btn)
-        
-        # Colores predefinidos
+
         self.color_presets = QComboBox()
         self.color_presets.addItems(["Personalizado", "Verde", "Blanco", "Amarillo", "Cyan", "Rojo"])
         self.color_presets.currentTextChanged.connect(self.apply_color_preset)
         color_layout.addWidget(self.color_presets)
         color_layout.addStretch()
         appearance_layout.addLayout(color_layout)
-        
+
         appearance_group.setLayout(appearance_layout)
         layout.addWidget(appearance_group)
-        
+
+        alerts_group = self._build_alerts_group()
+        layout.addWidget(alerts_group)
+
         # === Grupo: Sistema ===
         system_group = QGroupBox("Sistema")
         system_layout = QVBoxLayout()
-        
+
         self.start_with_windows = QCheckBox("Iniciar con Windows")
         self.lock_position = QCheckBox("Bloquear posición")
-        
+
         system_layout.addWidget(self.start_with_windows)
         system_layout.addWidget(self.lock_position)
-        
+
         system_group.setLayout(system_layout)
         layout.addWidget(system_group)
-        
-        # === Botones ===
+
+        layout.addStretch()
+        content_widget.setLayout(layout)
+        scroll_area.setWidget(content_widget)
+        root_layout.addWidget(scroll_area)
+
         buttons_layout = QHBoxLayout()
-        
+
         save_btn = QPushButton("Guardar")
         save_btn.clicked.connect(self.save_settings)
         cancel_btn = QPushButton("Cancelar")
         cancel_btn.clicked.connect(self.reject)
-        
+
         buttons_layout.addStretch()
         buttons_layout.addWidget(save_btn)
         buttons_layout.addWidget(cancel_btn)
-        
-        layout.addLayout(buttons_layout)
-        self.setLayout(layout)
+
+        root_layout.addLayout(buttons_layout)
+        self.setLayout(root_layout)
+
+    def _build_alerts_group(self):
+        alerts_group = QGroupBox("Alertas y límites")
+        alerts_layout = QVBoxLayout()
+
+        self.alerts_toggle_button = QToolButton()
+        self.alerts_toggle_button.setText("Mostrar opciones de alertas")
+        self.alerts_toggle_button.setCheckable(True)
+        self.alerts_toggle_button.setChecked(False)
+        self.alerts_toggle_button.setArrowType(Qt.ArrowType.RightArrow)
+        self.alerts_toggle_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.alerts_toggle_button.toggled.connect(self._set_alerts_expanded)
+        alerts_layout.addWidget(self.alerts_toggle_button)
+
+        self.alerts_content = QWidget()
+        alerts_content_layout = QVBoxLayout()
+        alerts_content_layout.setContentsMargins(0, 0, 0, 0)
+
+        note = QLabel(
+            "Aplica a GPU temp/uso, CPU temp/uso, RAM y FPS. "
+            "Nivel 2 tiene prioridad y su sonido puede repetirse cada 10 segundos."
+        )
+        note.setWordWrap(True)
+        alerts_content_layout.addWidget(note)
+
+        for spec in ALERT_METRICS:
+            alerts_content_layout.addWidget(self._create_metric_alert_group(spec))
+
+        self.alerts_content.setLayout(alerts_content_layout)
+        self.alerts_content.setVisible(False)
+        alerts_layout.addWidget(self.alerts_content)
+        alerts_group.setLayout(alerts_layout)
+        return alerts_group
+
+    def _set_alerts_expanded(self, expanded: bool):
+        self.alerts_content.setVisible(expanded)
+        self.alerts_toggle_button.setText(
+            "Ocultar opciones de alertas" if expanded else "Mostrar opciones de alertas"
+        )
+        self.alerts_toggle_button.setArrowType(
+            Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
+        )
+
+    def _create_metric_alert_group(self, spec: dict):
+        metric_key = spec["key"]
+        metric_group = QGroupBox(spec["title"])
+        metric_layout = QVBoxLayout()
+        self._alert_editors[metric_key] = {}
+
+        for level_name in ALERT_LEVEL_NAMES:
+            editor_group = QGroupBox(ALERT_LEVEL_LABELS[level_name])
+            editor_group.setCheckable(True)
+            editor_group.setChecked(False)
+
+            editor_layout = QVBoxLayout()
+
+            threshold_layout = QHBoxLayout()
+            threshold_layout.addWidget(QLabel("Comparación:"))
+            comparison_combo = QComboBox()
+            for comparison_key, label in COMPARISON_LABELS.items():
+                comparison_combo.addItem(label, comparison_key)
+            threshold_layout.addWidget(comparison_combo)
+
+            threshold_layout.addWidget(QLabel("Umbral:"))
+            threshold_spin = QDoubleSpinBox()
+            threshold_spin.setDecimals(spec["decimals"])
+            threshold_spin.setMinimum(spec["minimum"])
+            threshold_spin.setMaximum(spec["maximum"])
+            threshold_spin.setSingleStep(spec["step"])
+            threshold_spin.setSuffix(spec["unit_suffix"])
+            threshold_spin.setKeyboardTracking(False)
+            threshold_layout.addWidget(threshold_spin)
+            threshold_layout.addStretch()
+            editor_layout.addLayout(threshold_layout)
+
+            visual_layout = QHBoxLayout()
+            visual_layout.addWidget(QLabel("Color:"))
+            color_button = QPushButton()
+            color_button.setFixedSize(60, 25)
+            color_button.clicked.connect(
+                lambda _checked=False, key=metric_key, level=level_name: self._choose_alert_color(key, level)
+            )
+            visual_layout.addWidget(color_button)
+            blink_check = QCheckBox("Titilar")
+            visual_layout.addWidget(blink_check)
+            visual_layout.addStretch()
+            editor_layout.addLayout(visual_layout)
+
+            sound_layout = QHBoxLayout()
+            sound_layout.addWidget(QLabel("Sonido:"))
+            sound_combo = QComboBox()
+            for sound_key, label in SOUND_MODE_LABELS.items():
+                sound_combo.addItem(label, sound_key)
+            sound_layout.addWidget(sound_combo)
+            sound_layout.addStretch()
+            editor_layout.addLayout(sound_layout)
+
+            wav_layout = QHBoxLayout()
+            wav_layout.addWidget(QLabel("Archivo WAV:"))
+            wav_path_input = QLineEdit()
+            wav_path_input.setPlaceholderText("Selecciona un archivo .wav")
+            wav_layout.addWidget(wav_path_input)
+            wav_button = QPushButton("Examinar...")
+            wav_button.clicked.connect(
+                lambda _checked=False, key=metric_key, level=level_name: self._browse_alert_wav(key, level)
+            )
+            wav_layout.addWidget(wav_button)
+            editor_layout.addLayout(wav_layout)
+
+            editor_group.setLayout(editor_layout)
+            editor_group.toggled.connect(
+                lambda _checked, key=metric_key, level=level_name: self._update_wav_controls(key, level)
+            )
+            sound_combo.currentIndexChanged.connect(
+                lambda _index, key=metric_key, level=level_name: self._update_wav_controls(key, level)
+            )
+
+            self._alert_editors[metric_key][level_name] = {
+                "group": editor_group,
+                "comparison": comparison_combo,
+                "threshold": threshold_spin,
+                "color_button": color_button,
+                "blink": blink_check,
+                "sound_mode": sound_combo,
+                "wav_path": wav_path_input,
+                "wav_button": wav_button,
+            }
+            metric_layout.addWidget(editor_group)
+
+        metric_group.setLayout(metric_layout)
+        return metric_group
+
+    def _set_alert_button_color(self, button: QPushButton, color: str):
+        button.setProperty("alert_color", color)
+        button.setStyleSheet(f"background-color: {color}; border: 1px solid #ccc;")
+
+    def _set_combo_data(self, combo: QComboBox, value):
+        for index in range(combo.count()):
+            if combo.itemData(index) == value:
+                combo.setCurrentIndex(index)
+                return
+
+    def _choose_alert_color(self, metric_key: str, level_name: str):
+        editor = self._alert_editors[metric_key][level_name]
+        current_color = editor["color_button"].property("alert_color") or "#FFFFFF"
+        color = QColorDialog.getColor(
+            QColor(current_color),
+            self,
+            f"Seleccionar color - {metric_key} {ALERT_LEVEL_LABELS[level_name]}",
+        )
+        if color.isValid():
+            self._set_alert_button_color(editor["color_button"], color.name().upper())
+
+    def _browse_alert_wav(self, metric_key: str, level_name: str):
+        editor = self._alert_editors[metric_key][level_name]
+        current_path = editor["wav_path"].text().strip()
+        selected_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Seleccionar archivo WAV",
+            current_path or "",
+            "Archivos WAV (*.wav)",
+        )
+        if selected_path:
+            editor["wav_path"].setText(selected_path)
+
+    def _update_wav_controls(self, metric_key: str, level_name: str):
+        editor = self._alert_editors[metric_key][level_name]
+        enabled = editor["group"].isChecked() and editor["sound_mode"].currentData() == "wav"
+        editor["wav_path"].setEnabled(enabled)
+        editor["wav_button"].setEnabled(enabled)
+
+    def _collect_alert_settings(self) -> dict:
+        alerts = {}
+        for spec in ALERT_METRICS:
+            metric_key = spec["key"]
+            alerts[metric_key] = {}
+            for level_name in ALERT_LEVEL_NAMES:
+                editor = self._alert_editors[metric_key][level_name]
+                alerts[metric_key][level_name] = {
+                    "enabled": editor["group"].isChecked(),
+                    "comparison": editor["comparison"].currentData(),
+                    "threshold": editor["threshold"].value(),
+                    "color": editor["color_button"].property("alert_color") or "#FFFFFF",
+                    "blink": editor["blink"].isChecked(),
+                    "sound_mode": editor["sound_mode"].currentData(),
+                    "wav_path": editor["wav_path"].text().strip(),
+                }
+        return alerts
+
+    def _load_alert_settings(self, alerts_config):
+        normalized = normalize_alerts_config(alerts_config)
+        for spec in ALERT_METRICS:
+            metric_key = spec["key"]
+            for level_name in ALERT_LEVEL_NAMES:
+                level_settings = normalized[metric_key][level_name]
+                editor = self._alert_editors[metric_key][level_name]
+                editor["group"].setChecked(level_settings["enabled"])
+                self._set_combo_data(editor["comparison"], level_settings["comparison"])
+                editor["threshold"].setValue(level_settings["threshold"])
+                self._set_alert_button_color(editor["color_button"], level_settings["color"])
+                editor["blink"].setChecked(level_settings["blink"])
+                self._set_combo_data(editor["sound_mode"], level_settings["sound_mode"])
+                editor["wav_path"].setText(level_settings["wav_path"])
+                self._update_wav_controls(metric_key, level_name)
 
     def _format_city_result(self, result: dict) -> str:
         name = result.get("name", "")
@@ -518,7 +743,6 @@ class SettingsDialog(QDialog):
     
     def load_settings(self):
         """Carga la configuración actual"""
-        # Ubicación
         saved_city = self.config.get("weather_city", "Martínez")
         saved_lat = self.config.get("weather_lat", -34.4921)
         saved_lon = self.config.get("weather_lon", -58.5077)
@@ -534,57 +758,57 @@ class SettingsDialog(QDialog):
             self._start_city_search(saved_city, saved_lat, saved_lon, show_errors=False)
         else:
             self.city_select.setEnabled(False)
-        
-        # Elementos visibles
+
         self.show_gpu.setChecked(self.config.get("show_gpu", True))
         self.show_cpu.setChecked(self.config.get("show_cpu", True))
         self.show_fps.setChecked(self.config.get("show_fps", True))
         self.show_ram.setChecked(self.config.get("show_ram", True))
         self.show_weather.setChecked(self.config.get("show_weather", True))
         self.show_dollar.setChecked(self.config.get("show_dollar", True))
-        
-        # Apariencia
+
         opacity = int(self.config.get("normal_opacity", 0.9) * 100)
         self.opacity_slider.setValue(opacity)
         self.opacity_label.setText(f"{opacity}%")
-        
+
         hover = int(self.config.get("hover_opacity", 0.1) * 100)
         self.hover_slider.setValue(hover)
         self.hover_label.setText(f"{hover}%")
-        
-        # Sistema
-        # Verificar el estado actual en el Registro
+
         try:
-            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_READ)
+            key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Run",
+                0,
+                winreg.KEY_READ,
+            )
             try:
                 winreg.QueryValueEx(key, "VisualStats")
                 self.start_with_windows.setChecked(True)
             except FileNotFoundError:
                 self.start_with_windows.setChecked(False)
             winreg.CloseKey(key)
-        except:
+        except Exception:
             self.start_with_windows.setChecked(self.config.get("start_with_windows", False))
-        
+
         self.lock_position.setChecked(self.config.get("lock_position", False))
-        
-        # Fuente
         self.font_size_spin.setValue(self.config.get("font_size", 11))
         self.current_color = self.config.get("font_color", "#00FF00")
         self.color_btn.setStyleSheet(f"background-color: {self.current_color}; border: 1px solid #ccc;")
-        
-        # Detectar si es un preset
+
         color_presets_map = {
             "#00FF00": "Verde",
             "#FFFFFF": "Blanco",
             "#FFFF00": "Amarillo",
             "#00FFFF": "Cyan",
-            "#FF0000": "Rojo"
+            "#FF0000": "Rojo",
         }
         preset = color_presets_map.get(self.current_color.upper(), "Personalizado")
         self.color_presets.blockSignals(True)
         self.color_presets.setCurrentText(preset)
         self.color_presets.blockSignals(False)
-    
+
+        self._load_alert_settings(self.config.get("alerts", {}))
+
     def choose_color(self):
         """Abre el diálogo de selección de color"""
         color = QColorDialog.getColor(QColor(self.current_color), self, "Seleccionar color del texto")
@@ -594,7 +818,7 @@ class SettingsDialog(QDialog):
             self.color_presets.blockSignals(True)
             self.color_presets.setCurrentText("Personalizado")
             self.color_presets.blockSignals(False)
-    
+
     def apply_color_preset(self, preset_name):
         """Aplica un color predefinido"""
         presets = {
@@ -602,7 +826,7 @@ class SettingsDialog(QDialog):
             "Blanco": "#FFFFFF",
             "Amarillo": "#FFFF00",
             "Cyan": "#00FFFF",
-            "Rojo": "#FF0000"
+            "Rojo": "#FF0000",
         }
         if preset_name in presets:
             self.current_color = presets[preset_name]
@@ -634,41 +858,39 @@ class SettingsDialog(QDialog):
         if not city_data:
             QMessageBox.warning(self, "Error", "Selecciona una ciudad valida desde la busqueda.")
             return
+
         lat = city_data["latitude"]
         lon = city_data["longitude"]
         city_name = city_data["name"]
-        
-        # Manejar "Iniciar con Windows" (solo desde ejecutable compilado)
+        alerts, alert_errors = validate_alerts_config(self._collect_alert_settings())
+        if alert_errors:
+            QMessageBox.warning(self, "Alertas", "\n".join(alert_errors))
+            return
+
         start_with_windows = self.start_with_windows.isChecked()
         if getattr(sys, 'frozen', False):
             if not manage_startup_registry(start_with_windows):
                 QMessageBox.warning(self, "Advertencia", "No se pudo modificar la configuración de inicio con Windows")
-        
+
         settings = {
-            # Ubicación
             "weather_city": city_name,
             "weather_lat": lat,
             "weather_lon": lon,
-            
-            # Elementos visibles
             "show_gpu": self.show_gpu.isChecked(),
             "show_cpu": self.show_cpu.isChecked(),
             "show_fps": self.show_fps.isChecked(),
             "show_ram": self.show_ram.isChecked(),
             "show_weather": self.show_weather.isChecked(),
             "show_dollar": self.show_dollar.isChecked(),
-            
-            # Apariencia
             "normal_opacity": self.opacity_slider.value() / 100,
             "hover_opacity": self.hover_slider.value() / 100,
             "font_size": self.font_size_spin.value(),
             "font_color": self.current_color,
-            
-            # Sistema
+            "alerts": alerts,
             "start_with_windows": start_with_windows,
             "lock_position": self.lock_position.isChecked(),
         }
-        
+
         self.settings_changed.emit(settings)
         self.accept()
 
@@ -706,10 +928,17 @@ class TrayIcon(QSystemTrayIcon):
         self._power_monitor.resume_detected.connect(self._on_resume)
         self._is_suspended = False
         self._resume_grace_until = 0.0  # Timestamp hasta cuando ignorar desconexiones
-        self._grace_period_seconds = 10.0  # Segundos de gracia después de despertar
+        self._grace_period_seconds = 60.0  # Segundos de gracia después de despertar
+        self._suspend_gap_seconds = 20.0  # Detecta reanudación si hay un gap grande entre checks
+        self._last_status_check_ts = 0.0
 
         # Monitorear estado de Afterburner para alertas
         self._last_afterburner_status = None
+        self._pending_afterburner_status = None
+        self._pending_status_count = 0
+        self._debounce_checks_required = 3
+        self._last_notification_ts = 0.0
+        self._notification_cooldown_seconds = 600.0
         self.status_timer = QTimer(self)
         self.status_timer.timeout.connect(self.check_afterburner_status)
         self.status_timer.start(2000)
@@ -728,6 +957,10 @@ class TrayIcon(QSystemTrayIcon):
         config_action = QAction("⚙️ Configuración...", self.menu)
         config_action.triggered.connect(self.show_settings)
         self.menu.addAction(config_action)
+
+        reset_position_action = QAction("Resetear posición", self.menu)
+        reset_position_action.triggered.connect(self.reset_overlay_position)
+        self.menu.addAction(reset_position_action)
         
         self.menu.addSeparator()
         
@@ -746,21 +979,44 @@ class TrayIcon(QSystemTrayIcon):
     def _on_suspend(self):
         """Llamado cuando Windows entra en suspensión"""
         self._is_suspended = True
-        # Limpiar el último estado para evitar notificaciones duplicadas al despertar
+        # Limpiar el estado para evitar notificaciones duplicadas al despertar
         self._last_afterburner_status = None
+        self._pending_afterburner_status = None
+        self._pending_status_count = 0
+        self._last_status_check_ts = 0.0
 
     def _on_resume(self):
         """Llamado cuando Windows se reanuda de la suspensión"""
         self._is_suspended = False
         # Establecer período de gracia para que Afterburner tenga tiempo de reconectarse
+        self._enter_grace_period("resume")
+
+    def _enter_grace_period(self, reason: str):
+        """Inicia un período de gracia y resetea el estado de notificaciones"""
         self._resume_grace_until = time.time() + self._grace_period_seconds
-        print(f"[TrayIcon] Período de gracia de {self._grace_period_seconds}s para reconexión")
+        self._pending_afterburner_status = None
+        self._pending_status_count = 0
+        self._last_afterburner_status = None
+        print(
+            f"[TrayIcon] Período de gracia de {self._grace_period_seconds}s "
+            f"({reason})"
+        )
 
     def _in_grace_period(self) -> bool:
         """Retorna True si estamos en el período de gracia post-reanudación"""
         return time.time() < self._resume_grace_until
 
     def check_afterburner_status(self):
+        now = time.time()
+        if self._last_status_check_ts > 0:
+            gap = now - self._last_status_check_ts
+            if gap >= self._suspend_gap_seconds:
+                # Probable suspensión/reanudación sin evento de Windows
+                self._enter_grace_period("gap")
+                self._last_status_check_ts = now
+                return
+        self._last_status_check_ts = now
+
         status = getattr(self.overlay.stats, "status", None)
         if status is None:
             return
@@ -769,23 +1025,36 @@ class TrayIcon(QSystemTrayIcon):
         if self._is_suspended or self._in_grace_period():
             return
         
+        if status != self._pending_afterburner_status:
+            self._pending_afterburner_status = status
+            self._pending_status_count = 1
+            return
+        self._pending_status_count += 1
+        if self._pending_status_count < self._debounce_checks_required:
+            return
+
         if status == self._last_afterburner_status:
             return
         self._last_afterburner_status = status
-        if status == "disconnected":
-            self.showMessage(
-                "VisualStats",
-                "MSI Afterburner no esta en ejecucion. Temperaturas y GPU se mostraran como --.",
-                QSystemTrayIcon.MessageIcon.Warning,
-                5000,
-            )
-        elif status == "incomplete":
-            self.showMessage(
-                "VisualStats",
-                "MSI Afterburner no entrega todos los sensores. Algunas lecturas se mostraran como --.",
-                QSystemTrayIcon.MessageIcon.Warning,
-                5000,
-            )
+
+        if status in ("disconnected", "incomplete"):
+            if now - self._last_notification_ts < self._notification_cooldown_seconds:
+                return
+            self._last_notification_ts = now
+            if status == "disconnected":
+                self.showMessage(
+                    "VisualStats",
+                    "MSI Afterburner no esta en ejecucion. Temperaturas y GPU se mostraran como --.",
+                    QSystemTrayIcon.MessageIcon.Warning,
+                    5000,
+                )
+            else:
+                self.showMessage(
+                    "VisualStats",
+                    "MSI Afterburner no entrega todos los sensores. Algunas lecturas se mostraran como --.",
+                    QSystemTrayIcon.MessageIcon.Warning,
+                    5000,
+                )
     
     def on_activated(self, reason):
         """Maneja clics en el ícono"""
@@ -817,6 +1086,17 @@ class TrayIcon(QSystemTrayIcon):
         
         # Aplicar cambios al overlay
         self.overlay.apply_settings(settings)
+
+    def reset_overlay_position(self):
+        """Mueve el overlay a una posición visible en el monitor principal."""
+        self.overlay.reset_position_to_primary()
+        self.toggle_action.setText("Ocultar Overlay")
+        self.showMessage(
+            "VisualStats",
+            "El overlay se movio al monitor principal.",
+            QSystemTrayIcon.MessageIcon.Information,
+            3000,
+        )
     
     def show_about(self):
         """Muestra información de la aplicación"""
@@ -833,6 +1113,7 @@ class TrayIcon(QSystemTrayIcon):
             "<li>Cotización Dólar Blue</li>"
             "</ul>"
             "<p>Desarrollado con Python + PyQt6</p>"
+            "<p><small>CPU/GPU temp requiere MSI Afterburner y FPS requiere RTSS.</small></p>"
             "<p><small>Destildar 'Bloquear posición' para mover el overlay</small></p>"
         )
     

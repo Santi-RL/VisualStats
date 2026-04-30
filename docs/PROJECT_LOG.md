@@ -1,10 +1,42 @@
 # Registro de Cambios
 
+## v0.10.2 (2026-04-30)
+
+- La sección "Alertas y límites" de la configuración ahora abre colapsada y puede desplegarse solo cuando se necesita editarla.
+
+## v0.10.1 (2026-04-30)
+
+- Agregada acción "Resetear posición" en el menú del system tray para mover el overlay a una posición segura del monitor principal.
+- El overlay ahora valida al iniciar si la posición guardada sigue visible en alguna pantalla actual y se recupera automáticamente si quedó fuera de pantalla.
+
+## v0.10.0 (2026-03-16)
+
+- Agregado sistema de alertas por métrica para GPU temp/uso, CPU temp/uso, RAM y FPS.
+- Cada métrica ahora soporta dos niveles configurables con umbral, dirección (`>=` / `<=`), color, titilar y sonido.
+- Renderizado del overlay actualizado para aplicar alertas por fragmento sin colorear toda la línea.
+- Nuevo helper de alertas para evaluación de reglas, prioridad de niveles y arbitraje de sonido crítico.
+- Configuración ampliada con alertas persistentes y migración compatible para `config.json` existentes.
+- Diálogo de configuración convertido a vista con scroll e incorporadas secciones de alertas por métrica.
+- Soporte de sonido con beep del sistema o archivo WAV configurable, con fallback a beep si el WAV falla o falta.
+
+## v0.9.7 (2026-02-05)
+
+- Antispam de notificaciones de Afterburner al reanudar (período de gracia extendido, debounce y cooldown).
+- Detección de suspensión/reanudación por gap de tiempo entre chequeos.
+
+## v0.9.6 (2026-01-23)
+
+- Tooltips por métrica con fuente de datos y aclaración breve en "Acerca de".
+- Ícono global para ventanas configurado desde assets.
+- Ícono del tray en modo compilado usa assets/icon.ico empaquetado.
+- Reconstruido icon.ico con tamaños 16/32/64/128/256 para Windows.
+
 ## v0.9.5 (2026-01-19)
 
 - Agregado monitor de eventos de energía de Windows (suspensión/reanudación).
 - La notificación de Afterburner desconectado ya no aparece cuando Windows entra/sale de suspensión.
 - Período de gracia de 10 segundos después de despertar para permitir reconexión automática.
+- Reforzado el modo "siempre encima" con SetWindowPos (topmost) y re-aplicación periódica.
 
 ## v0.9.4 (2026-01-16)
 

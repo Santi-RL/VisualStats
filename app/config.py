@@ -3,10 +3,12 @@ Módulo de configuración para VisualStats
 Guarda y carga preferencias del usuario
 """
 
+from copy import deepcopy
 import json
 import os
-import sys
 from pathlib import Path
+
+from app.ui.alerts import build_default_alerts_config, normalize_alerts_config
 
 
 class Config:
@@ -43,6 +45,8 @@ class Config:
             # Sistema
             "start_with_windows": False,
             "lock_position": False,
+            # Alertas por métrica
+            "alerts": build_default_alerts_config(),
         }
         
         # Cargar configuración
@@ -54,11 +58,32 @@ class Config:
             try:
                 with open(self.config_file, 'r', encoding='utf-8') as f:
                     loaded = json.load(f)
-                    # Mezclar con defaults para asegurar que todas las claves existan
-                    return {**self.defaults, **loaded}
+                    return self._merge_with_defaults(self.defaults, loaded)
             except Exception as e:
                 print(f"Error cargando configuración: {e}")
-        return self.defaults.copy()
+        return deepcopy(self.defaults)
+
+    def _merge_with_defaults(self, default_value, loaded_value):
+        if isinstance(default_value, dict):
+            if default_value is self.defaults.get("alerts"):
+                return normalize_alerts_config(loaded_value)
+
+            merged = deepcopy(default_value)
+            if not isinstance(loaded_value, dict):
+                return merged
+
+            for key, child_default in default_value.items():
+                if key == "alerts":
+                    merged[key] = normalize_alerts_config(loaded_value.get(key))
+                else:
+                    merged[key] = self._merge_with_defaults(child_default, loaded_value.get(key))
+
+            for key, value in loaded_value.items():
+                if key not in merged:
+                    merged[key] = value
+            return merged
+
+        return loaded_value if loaded_value is not None else deepcopy(default_value)
     
     def save(self):
         """Guarda la configuración en el archivo"""
@@ -74,6 +99,9 @@ class Config:
     
     def set(self, key: str, value):
         """Establece un valor de configuración"""
+        if key == "alerts":
+            self.data[key] = normalize_alerts_config(value)
+            return
         self.data[key] = value
     
     def set_position(self, x: int, y: int):

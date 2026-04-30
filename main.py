@@ -5,14 +5,16 @@ Un reemplazo moderno para Desktop Overlay Host + RTSS + MSI Afterburner
 
 import sys
 from PyQt6.QtWidgets import QApplication
+from PyQt6.QtGui import QIcon
 from app.ui.overlay import StatsOverlay
-from app.ui.tray_icon import TrayIcon
+from app.ui.tray_icon import TrayIcon, get_icon_path
 from app.config import Config
 
 
 def main():
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)  # No cerrar al ocultar ventana
+    app.setWindowIcon(QIcon(get_icon_path()))
     
     # Cargar configuración
     config = Config()

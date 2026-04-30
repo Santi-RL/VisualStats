@@ -13,6 +13,7 @@ This layout keeps responsibilities separated and makes new files easy to place.
   - __version__.py
   - config.py
   - ui/
+    - alerts.py
     - overlay.py
     - tray_icon.py
   - telemetry/
@@ -35,6 +36,7 @@ This layout keeps responsibilities separated and makes new files easy to place.
 
 ## Placement rules
 - UI and window behavior goes in app/ui.
+- Alert rules, alert evaluation, and alert rendering helpers go in app/ui.
 - Hardware and FPS readers go in app/telemetry.
 - Network-backed info (weather, USD) goes in app/services.
 - App config logic stays in app/config.py.
