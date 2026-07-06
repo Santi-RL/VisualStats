@@ -5,6 +5,8 @@ This layout keeps responsibilities separated and makes new files easy to place.
 ## Directory layout
 - AGENTS.md
 - .gitignore
+- .clawpatch/
+  - (local clawpatch audit state, not committed)
 - docs/
   - PROJECT_LOG.md
   - PROJECT_STRUCTURE.md
@@ -46,3 +48,4 @@ This layout keeps responsibilities separated and makes new files easy to place.
 - Stable releases go in releases/ (keep max 3).
 - Build outputs (build/, dist/, __pycache__/ ) are local artifacts and should not be committed.
 - .venv is local to each machine.
+- .clawpatch is local clawpatch audit state and should not be committed.

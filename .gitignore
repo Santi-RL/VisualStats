@@ -16,6 +16,9 @@ dist/
 *.manifest
 *.spec.bak
 
+# Local tool state
+.clawpatch/
+
 # IDE / Editor
 .vscode/
 .idea/

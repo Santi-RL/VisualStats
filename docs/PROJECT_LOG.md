@@ -1,5 +1,13 @@
 # Registro de Cambios
 
+## v0.10.3 (2026-07-06)
+
+- Corregida la persistencia de configuración para escribir `config.json` de forma atómica y evitar archivos truncados ante fallos.
+- Agregada validación de escalares cargados desde configuración para posición, opacidades, fuente, color, banderas y coordenadas.
+- Las alertas de FPS ahora ignoran valores no positivos, alineándose con el renderizado de `"--"`.
+- Agregada validación defensiva de headers, tamaños, offsets y conteos en lectores MAHM y RTSS antes de leer entradas de memoria compartida.
+- Evitado I/O de red síncrono al cambiar ubicación de clima y eliminadas requests iniciales duplicadas en servicios de clima y dólar.
+- Documentado `.clawpatch/` como estado local de auditoría y agregado a `.gitignore` para evitar versionar reportes y metadatos de revisión.
 ## v0.10.2 (2026-04-30)
 
 - Actualizada la guía `AGENTS.md` con stack, dependencias, verificación, telemetría, servicios externos, build, releases y criterios de trabajo para agentes.

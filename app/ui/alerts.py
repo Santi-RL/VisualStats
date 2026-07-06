@@ -332,9 +332,9 @@ class TelemetryAlertController:
         return "".join(html_parts)
 
     def _evaluate_metric(self, metric_key: str, value) -> ActiveAlert | None:
+        value = self._normalize_metric_value(metric_key, value)
         if value is None:
             return None
-
         matched = []
         levels = self._alerts_config.get(metric_key, {})
         for level_name in ALERT_LEVEL_NAMES:
@@ -357,6 +357,17 @@ class TelemetryAlertController:
             sound_mode=level["sound_mode"],
             wav_path=level["wav_path"],
         )
+
+    def _normalize_metric_value(self, metric_key: str, value) -> float | None:
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            numeric_value = float(value)
+        except (TypeError, ValueError):
+            return None
+        if metric_key == "fps" and numeric_value <= 0:
+            return None
+        return numeric_value
 
     def _matches(self, comparison: str, value: float, threshold: float) -> bool:
         if comparison == "lte":

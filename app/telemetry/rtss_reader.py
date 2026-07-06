@@ -32,6 +32,8 @@ EXCLUDED_APP_NAMES = {
 }
 
 MAX_REASONABLE_FPS = 10000.0
+RTSS_SHARED_MEMORY_SIZE = 1024 * 1024
+RTSS_MAX_APP_ENTRIES = 1024
 
 
 # Load kernel32.dll
@@ -133,6 +135,28 @@ class RTSSReader:
             "last_foreground_pid": last_foreground_pid,
         }
 
+    def _validate_header(self, header: dict) -> bool:
+        entry_size = header["app_entry_size"]
+        app_arr_offset = header["app_arr_offset"]
+        app_arr_size = header["app_arr_size"]
+        if entry_size < APP_ENTRY_MIN_SIZE:
+            self._disconnect("entrada demasiado chica")
+            return False
+        if entry_size > RTSS_SHARED_MEMORY_SIZE:
+            self._disconnect("entrada fuera de rango")
+            return False
+        if app_arr_offset < RTSS_HEADER_SIZE or app_arr_offset > RTSS_SHARED_MEMORY_SIZE:
+            self._disconnect("offset de aplicaciones fuera de rango")
+            return False
+        if app_arr_size > RTSS_MAX_APP_ENTRIES:
+            self._disconnect("cantidad de aplicaciones fuera de rango")
+            return False
+        entries_bytes = app_arr_size * entry_size
+        if app_arr_offset + entries_bytes > RTSS_SHARED_MEMORY_SIZE:
+            self._disconnect("tabla de aplicaciones fuera de rango")
+            return False
+        return True
+
     def _decode_name(self, raw: bytes) -> str:
         name = raw.split(b"\x00", 1)[0]
         return name.decode("utf-8", errors="ignore").strip().lower()
@@ -178,6 +202,8 @@ class RTSSReader:
     def get_fps(self) -> float | None:
         header = self._read_header()
         if not header:
+            return None
+        if not self._validate_header(header):
             return None
 
         entry_size = header["app_entry_size"]
