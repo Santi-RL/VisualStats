@@ -2,6 +2,7 @@
 
 ## v0.10.2 (2026-04-30)
 
+- Actualizada la guía `AGENTS.md` con stack, dependencias, verificación, telemetría, servicios externos, build, releases y criterios de trabajo para agentes.
 - La sección "Alertas y límites" de la configuración ahora abre colapsada y puede desplegarse solo cuando se necesita editarla.
 
 ## v0.10.1 (2026-04-30)
